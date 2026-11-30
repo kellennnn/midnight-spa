@@ -128,3 +128,11 @@ VITE_SUPABASE_ANON_KEY=...  # src/lib/supabase.ts
 這台電腦上 `gh`（GitHub CLI）和 `vercel` CLI 都已經裝好、登入過（帳號分別是 `kellennnn` / `kellenshen6639-8927`）。需要開 PR、查 Vercel 部署狀態/log、拉環境變數，都可以直接用這兩個工具，不用先問能不能用。
 
 Supabase CLI 沒有裝，這個專案目前的工作流程也用不到它（見上方「Migration 管理方式」）。
+
+## MCP 伺服器
+
+[.mcp.json](.mcp.json) 設定了 [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp)（瀏覽器除錯、效能追蹤），參數是給 Claude Code 雲端 session 用的（無頭模式 + 容器內建的 `/opt/pw-browsers/chromium`）。在自己電腦（Windows）上用的話，用 local scope 覆蓋同名設定，改用本機的 Chrome：
+
+```
+claude mcp add chrome-devtools --scope local -- cmd /c npx -y chrome-devtools-mcp@latest
+```
