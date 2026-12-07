@@ -7,7 +7,7 @@
 一個三頁式的 Vite + React 網站：
 
 - **`/`** — 對外行銷首頁（品牌介紹、人員陣容、服務項目、FAQ），文案由 [src/content.json](src/content.json) 驅動；**人員資料**跟**今天誰上班**則是從資料庫讀（見下方「人員與班表」）。
-- **`/member`** — 會員卡系統，透過 **LINE LIFF** 登入，客人可以開卡、看會員 QR Code、送出預約請求。
+- **`/member`** — 會員卡系統，透過 **LINE LIFF** 登入，客人可以開卡、看會員 QR Code；**預約要由 owner 在後台開通**（`members.can_book`）後才會出現，沒開通的會員只是客資，會員頁只有會員卡。
 - **`/admin`** — 店家後台，透過 **Supabase Auth（email/password）** 登入，管理會員資料、消費紀錄、預約確認、班表、人員、員工權限、掃碼核銷。
 
 沒有自己的後端伺服器——所有資料庫邏輯都寫在 Supabase 裡（Postgres + RLS + SQL 函式），前端直接用 `@supabase/supabase-js` 呼叫。
@@ -60,7 +60,7 @@ scripts/         # PowerShell 小工具（產生佔位圖片等本機用途，�
 - 會員端（`/member`，用 `line_user_id` 當身分依據，因為沒有 Supabase Auth session）：
   `register_member`、`get_member_by_line_id`、`update_member_nickname`、`submit_booking_request`、`get_my_bookings`、`cancel_my_booking`、`get_public_schedule`、`get_busy_slots`、`get_public_therapists`
 - 後台端（`/admin`，用 Supabase Auth session + `admin_users` 表的權限欄位 `can_view`/`can_edit_basic`/`can_edit_preferences`/`can_delete`/`can_edit_schedule`/`can_edit_therapists` 把關）：
-  `admin_update_basic`、`admin_update_preferences`、`admin_delete_member`、`admin_add_session_log`、`admin_delete_session_log`、`admin_grant_access`、`admin_update_booking_status`、`admin_redeem_booking`、`admin_upsert_shifts`、`admin_delete_shifts`、`admin_copy_week`、`admin_list_therapists`、`admin_upsert_therapist`、`admin_reorder_therapists`
+  `admin_update_basic`、`admin_update_preferences`、`admin_delete_member`、`admin_add_session_log`、`admin_delete_session_log`、`admin_grant_access`、`admin_update_booking_status`、`admin_redeem_booking`、`admin_upsert_shifts`、`admin_delete_shifts`、`admin_copy_week`、`admin_list_therapists`、`admin_upsert_therapist`、`admin_reorder_therapists`、`admin_set_member_booking`（owner 專用，開通 / 關閉會員預約）
   （後台的**讀取**倒是直接 `supabase.from('members').select('*')` 這樣查，因為 RLS policy 已經把 `authenticated` 角色的讀取權限開給有 `can_view` 的帳號了——只有寫入才強制走 RPC）
 
 每支函式內部都會再檢查一次身分／權限／欄位合法性，就算有人繞過前端 UI 直接打 API，也改不了別人的資料。加新功能時**照抄這個模式**，不要為了方便直接開放前端寫表。
@@ -76,12 +76,12 @@ Rate limit：開卡跟送預約請求都有伺服器端頻率限制（防機器�
 - **全部用固定代號 `therapist_id`（`t01`、`t02`…）對應**，新增人員時資料庫自動編下一號。老闆會常改名字跟編號，所以名字 / 編號可以隨便改，id 不會變。預約表的 `therapist_id` 也是存這個，撞單檢查一律用 id，`therapist_preference` 只是送出當下的名字（顯示用）。
 - `content.json` 的 `therapists` 只剩備援：資料庫讀不到時（例如 SQL 還沒跑）才會用，不會跟著後台的修改更新。
 - 時間規則（SQL 跟 [src/lib/schedule.ts](src/lib/schedule.ts) 要一致）：台灣時間牆上時間；結束 <= 開始 = 跨夜班，算在開始那天；每筆預約固定佔 60 分鐘（`booking_block_minutes()` / `BOOKING_BLOCK_MINUTES`）；營業日以凌晨 5 點為界；跨夜的班算晚班、當天下班的算早班。
-- 會員送預約時伺服器端檢查：有排班、沒被**已確認**的預約佔掉（待確認的不佔位）；後台按「確認」時再檢查一次撞單。
+- 會員送預約時伺服器端檢查：會員已開通預約（`can_book`，018）、有排班、沒被**已確認**的預約佔掉（待確認的不佔位）；後台按「確認」時再檢查一次撞單。
 - 首頁讀不到班表、或今天完全沒人排班時，改用每個人的預設時段當今天的班，網站不會變成全部休假。
 
 ### Migration 管理方式（沒有用 supabase CLI）
 
-[supabase/sql/](supabase/sql/) 底下是照編號累加的純 SQL 檔（`001_...` 到 `017_...`），**每一份都是手動貼到 Supabase 後台的 SQL Editor 執行**，不是用 `supabase migration` 指令跑的，這個專案也沒有 `supabase/config.toml`。之後要改資料庫結構：
+[supabase/sql/](supabase/sql/) 底下是照編號累加的純 SQL 檔（`001_...` 到 `018_...`），**每一份都是手動貼到 Supabase 後台的 SQL Editor 執行**，不是用 `supabase migration` 指令跑的，這個專案也沒有 `supabase/config.toml`。之後要改資料庫結構：
 
 1. 新增一份 `0XX_描述.sql`（編號接續最後一個），檔案開頭寫清楚「這份在幹嘛」+「執行方式：Supabase 後台 -> SQL Editor -> 貼上整段 -> Run」（照抄現有檔案的開頭格式）
 2. 提醒使用者去 Supabase 後台手動執行，**我自己沒有 Supabase 的資料庫直接存取權**，不能替他跑這段
@@ -98,6 +98,10 @@ VITE_SUPABASE_ANON_KEY=...  # src/lib/supabase.ts
 ```
 
 這三個值也存在 Vercel 專案的 Environment Variables 裡，換一台電腦開發時可以用 `vercel link` + `vercel env pull .env.local` 拉下來，不用手動複製貼上。
+
+## Supabase 自動喚醒
+
+Supabase 免費方案 7 天沒活動會自動暫停。[api/keepalive.js](api/keepalive.js) 是 Vercel Serverless Function，由 [vercel.json](vercel.json) 的 `crons` 每天 UTC 20:00（台灣凌晨 4 點）呼叫一次，唯讀查一下 `get_public_schedule`。Cron 只在正式環境（production）執行。`vercel.json` 的 SPA rewrite 因此排除了 `/api/`。
 
 ## 部署
 

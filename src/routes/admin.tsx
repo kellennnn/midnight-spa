@@ -35,6 +35,7 @@ import {
   Camera,
   Clock,
   CalendarClock,
+  CalendarCheck,
   Bell,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
@@ -66,6 +67,7 @@ interface MemberRow {
   blacklist_reason: string | null;
   no_show_count: number;
   cancellation_count: number;
+  can_book: boolean;
 }
 
 interface SessionLog {
@@ -206,6 +208,8 @@ function AdminComponent() {
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [bookingAccessFilter, setBookingAccessFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [togglingBookingId, setTogglingBookingId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<Partial<MemberRow>>({});
   const [saving, setSaving] = useState(false);
@@ -729,6 +733,46 @@ function AdminComponent() {
     setGranting(false);
   };
 
+  // 開通 / 關閉會員的線上預約（只有 owner；伺服器端 admin_set_member_booking 也會再檢查）
+  const toggleMemberBooking = async (m: MemberRow) => {
+    const name = m.real_name || m.display_name;
+    const message = m.can_book
+      ? `關閉「${name}」（${m.member_code}）的線上預約？關閉後會員頁不會再顯示預約，已經送出的預約不受影響。`
+      : `開通「${name}」（${m.member_code}）的線上預約？開通後會員頁會出現「預約」，可以自己線上預約。`;
+    if (!window.confirm(message)) return;
+    setTogglingBookingId(m.id);
+    const { data, error } = await supabase.rpc('admin_set_member_booking', { p_id: m.id, p_can_book: !m.can_book });
+    setTogglingBookingId(null);
+    if (error) {
+      alert('更新預約權限失敗：' + error.message);
+      return;
+    }
+    const updated = (data as MemberRow[] | null)?.[0];
+    if (updated) setMembers((prev) => prev.map((x) => (x.id === m.id ? { ...x, can_book: updated.can_book } : x)));
+  };
+
+  // 會員的預約開通狀態：owner 看到的是可以點的開關，其他人只看得到狀態
+  const bookingAccessBadge = (m: MemberRow) => {
+    const className = `flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full border whitespace-nowrap ${
+      m.can_book
+        ? 'bg-green-500/15 text-green-400 border-green-500/40'
+        : 'bg-neutral-500/10 text-neutral-400 border-neutral-600'
+    }`;
+    const label = m.can_book ? '可預約' : '未開通預約';
+    if (!isOwner) return <span className={className}>{label}</span>;
+    return (
+      <button
+        type="button"
+        onClick={() => toggleMemberBooking(m)}
+        disabled={togglingBookingId === m.id}
+        title={m.can_book ? '點一下關閉線上預約' : '點一下開通線上預約'}
+        className={`${className} cursor-pointer hover:brightness-125 disabled:opacity-50`}
+      >
+        <CalendarCheck size={10} /> {togglingBookingId === m.id ? '更新中...' : m.can_book ? '可預約' : '開通預約'}
+      </button>
+    );
+  };
+
   const scannedMatch = scannedCode ? members.find((m) => m.member_code === scannedCode) : null;
   const pendingBookingCount = bookings.filter((b) => b.status === 'pending').length;
   const filteredBookings = bookings.filter((b) => bookingFilter === 'all' || b.status === bookingFilter);
@@ -769,6 +813,8 @@ function AdminComponent() {
   })();
 
   const filtered = members.filter((m) => {
+    if (bookingAccessFilter === 'enabled' && !m.can_book) return false;
+    if (bookingAccessFilter === 'disabled' && m.can_book) return false;
     const q = search.trim();
     if (!q) return true;
     return [m.display_name, m.real_name, m.phone, m.member_code].some((v) =>
@@ -1390,9 +1436,32 @@ function AdminComponent() {
               />
             </div>
 
-            {search.trim() && !membersLoading && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(
+                [
+                  ['all', '全部'],
+                  ['enabled', '可預約'],
+                  ['disabled', '未開通預約'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setBookingAccessFilter(key)}
+                  className={`text-xs px-3 py-1.5 rounded-full border transition-colors cursor-pointer ${
+                    bookingAccessFilter === key
+                      ? 'border-[#d4af37] text-[#f5e6c8] bg-[#d4af37]/10'
+                      : 'border-neutral-700 text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  {label}（{key === 'all' ? members.length : members.filter((m) => (key === 'enabled' ? m.can_book : !m.can_book)).length}）
+                </button>
+              ))}
+            </div>
+
+            {(search.trim() || bookingAccessFilter !== 'all') && !membersLoading && (
               <p className="text-xs text-neutral-500">
-                符合搜尋條件：{filtered.length} / {members.length} 位
+                符合條件：{filtered.length} / {members.length} 位
               </p>
             )}
 
@@ -1430,6 +1499,7 @@ function AdminComponent() {
                             <td className="px-3 py-2.5 font-mono text-xs text-[#d4af37]">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 {m.member_code}
+                                {bookingAccessBadge(m)}
                                 {m.is_blacklisted && (
                                   <span
                                     title={m.blacklist_reason || '黑名單'}
@@ -1873,6 +1943,7 @@ function AdminComponent() {
                               {m.real_name || m.display_name}
                             </p>
                             <p className="text-xs text-neutral-500">{m.display_name}</p>
+                            <div className="mt-1.5 flex">{bookingAccessBadge(m)}</div>
                           </div>
                           <span className="text-xs text-[#d4af37] bg-[#d4af37]/10 px-2 py-1 rounded-full shrink-0">
                             {m.vip_level}
