@@ -38,6 +38,8 @@ interface MemberProfile {
   avoid_areas: string[];
   aroma_preference: string[];
   interaction_style: string | null;
+  // 店家（owner）在後台開通後才是 true；沒開通的會員只是客資，會員頁只顯示會員卡
+  can_book: boolean;
 }
 
 interface Booking {
@@ -81,6 +83,8 @@ function MemberComponent() {
   const [nicknameSubmitting, setNicknameSubmitting] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'card' | 'booking'>('card');
+  // 沒開通預約的會員：不顯示分頁，只看得到會員卡（QR Code）
+  const canBook = !!profile?.can_book;
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [showBookingForm, setShowBookingForm] = useState(false);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
@@ -412,7 +416,7 @@ function MemberComponent() {
           </div>
         </div>
 
-        {profile && (
+        {profile && canBook && (
           <div className="flex items-center gap-1 border-b border-neutral-800 mb-5">
             {(
               [
@@ -535,7 +539,7 @@ function MemberComponent() {
               {submitting ? '開卡處理中...' : '開通 VIP 會員卡'}
             </button>
           </form>
-        ) : activeTab === 'card' ? (
+        ) : activeTab === 'card' || !canBook ? (
           <div className="space-y-6 text-center">
             <div>
               {editingNickname ? (
