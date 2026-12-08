@@ -41,7 +41,7 @@ alter table line_login_settings enable row level security;
 -- 不開任何 policy：只有下面的 security definer 函式讀得到
 
 insert into line_login_settings (id, channel_id)
-values (1, '請換成你的LINE_LOGIN_CHANNEL_ID')
+values (1, '2011309451')
 on conflict (id) do update set channel_id = excluded.channel_id;
 
 -- 3) 驗證過的 token 快取（只存 sha256 hash，不存 token 本身）
