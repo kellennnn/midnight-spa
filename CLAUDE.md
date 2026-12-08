@@ -57,8 +57,11 @@ scripts/         # PowerShell 小工具（產生佔位圖片等本機用途，�
 
 這個 repo 的 git 歷史踩過一次真的資安漏洞（`anon` 角色可以整表 SELECT 撈走所有會員真實姓名/電話/生日），修完之後就定下這條規矩，之後每一支新寫入邏輯都照這個模式做：
 
-- 會員端（`/member`，用 `line_user_id` 當身分依據，因為沒有 Supabase Auth session）：
-  `register_member`、`get_member_by_line_id`、`update_member_nickname`、`submit_booking_request`、`get_my_bookings`、`cancel_my_booking`、`get_public_schedule`、`get_busy_slots`、`get_public_therapists`
+- 會員端（`/member`，沒有 Supabase Auth session）：前端送 `liff.getIDToken()` 拿到的 **LINE ID token**，伺服器端 `verify_line_id_token()` 向 LINE 驗證後才取出 userId（見 [020](supabase/sql/020_member_line_token_auth.sql)）。**不要再新增「直接收 `p_line_user_id` 參數」的會員函式**——LINE userId 不是秘密，2026-12 稽核就是抓到這個問題。
+  `member_get_card`、`member_register`、`member_update_nickname`、`member_get_bookings`、`member_cancel_booking`、`member_submit_booking`（都收 `p_id_token`），以及公開唯讀的 `get_public_schedule`、`get_busy_slots`、`get_public_therapists`
+  舊的 `get_member_by_line_id`、`register_member`、`update_member_nickname`、`get_my_bookings`、`cancel_my_booking`、`submit_booking_request` 還在，但 021 已收回外部執行權限，只給上面的 `member_*` 內部呼叫。
+  會員端函式回傳 `member_card` 型別（019），不回傳整列 `members`——`staff_notes`、黑名單這些店內欄位不能出現在會員頁。新增會員看得到的欄位時要同步改 `member_card` / `to_member_card()` 和 `member.tsx` 的 `MemberProfile`。
+  LIFF app 一定要開 **openid** scope；`line_login_settings.channel_id` 要填 LINE Login channel id（`VITE_LIFF_ID` 的 `-` 前面那段）。LIFF 失敗時會員頁顯示錯誤畫面，不會 fallback 成測試帳號，所以本機 `npm run dev` 沒辦法測會員頁的登入後畫面。
 - 後台端（`/admin`，用 Supabase Auth session + `admin_users` 表的權限欄位 `can_view`/`can_edit_basic`/`can_edit_preferences`/`can_delete`/`can_edit_schedule`/`can_edit_therapists` 把關）：
   `admin_update_basic`、`admin_update_preferences`、`admin_delete_member`、`admin_add_session_log`、`admin_delete_session_log`、`admin_grant_access`、`admin_update_booking_status`、`admin_redeem_booking`、`admin_upsert_shifts`、`admin_delete_shifts`、`admin_copy_week`、`admin_list_therapists`、`admin_upsert_therapist`、`admin_reorder_therapists`、`admin_set_member_booking`（owner 專用，開通 / 關閉會員預約）
   （後台的**讀取**倒是直接 `supabase.from('members').select('*')` 這樣查，因為 RLS policy 已經把 `authenticated` 角色的讀取權限開給有 `can_view` 的帳號了——只有寫入才強制走 RPC）
@@ -66,6 +69,8 @@ scripts/         # PowerShell 小工具（產生佔位圖片等本機用途，�
 每支函式內部都會再檢查一次身分／權限／欄位合法性，就算有人繞過前端 UI 直接打 API，也改不了別人的資料。加新功能時**照抄這個模式**，不要為了方便直接開放前端寫表。
 
 唯一的例外是人員照片：後台直接用 `supabase.storage` 上傳到公開 bucket `therapist-photos`（Storage 沒辦法走 RPC），權限一樣由伺服器端 `storage.objects` 的 RLS policy 把關（只有 owner / `can_edit_therapists` 能寫），見 017。
+
+`members` 表沒有任何 insert policy、也收回了 anon / authenticated 的 insert 權限（019；004 留下的公開 insert 政策曾因 015 drop 錯名稱而一直有效）。開卡只能走 `member_register`。
 
 Rate limit：開卡跟送預約請求都有伺服器端頻率限制（防機器人洗資料），門檻設得很寬鬆不影響正常客人，邏輯在 [supabase/sql/015_rate_limits.sql](supabase/sql/015_rate_limits.sql)。
 
@@ -81,7 +86,7 @@ Rate limit：開卡跟送預約請求都有伺服器端頻率限制（防機器�
 
 ### Migration 管理方式（沒有用 supabase CLI）
 
-[supabase/sql/](supabase/sql/) 底下是照編號累加的純 SQL 檔（`001_...` 到 `018_...`），**每一份都是手動貼到 Supabase 後台的 SQL Editor 執行**，不是用 `supabase migration` 指令跑的，這個專案也沒有 `supabase/config.toml`。之後要改資料庫結構：
+[supabase/sql/](supabase/sql/) 底下是照編號累加的純 SQL 檔（`001_...` 到 `021_...`），**每一份都是手動貼到 Supabase 後台的 SQL Editor 執行**，不是用 `supabase migration` 指令跑的，這個專案也沒有 `supabase/config.toml`。之後要改資料庫結構：
 
 1. 新增一份 `0XX_描述.sql`（編號接續最後一個），檔案開頭寫清楚「這份在幹嘛」+「執行方式：Supabase 後台 -> SQL Editor -> 貼上整段 -> Run」（照抄現有檔案的開頭格式）
 2. 提醒使用者去 Supabase 後台手動執行，**我自己沒有 Supabase 的資料庫直接存取權**，不能替他跑這段

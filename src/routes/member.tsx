@@ -21,6 +21,23 @@ export const Route = createFileRoute('/member')({
   component: MemberComponent,
 });
 
+// 取得目前 LINE 登入的 ID token，交給伺服器驗證身分（見 supabase/sql/020_member_line_token_auth.sql）。
+// 伺服器不再相信前端傳來的 LINE userId，所有會員函式都只收這個 token。
+// token 快過期就重新走一次 LINE 登入；回傳 null 代表正在跳轉，呼叫端直接結束就好。
+function getIdToken(): string | null {
+  const token = liff.getIDToken();
+  const decoded = liff.getDecodedIDToken();
+  if (!token || !decoded) {
+    throw new Error('無法取得 LINE 登入資訊（LIFF 需要開啟 openid 權限）');
+  }
+  if (!decoded.exp || decoded.exp * 1000 < Date.now() + 60_000) {
+    liff.logout();
+    liff.login({ redirectUri: window.location.href });
+    return null;
+  }
+  return token;
+}
+
 interface MemberProfile {
   id: string;
   line_user_id: string;
@@ -69,6 +86,8 @@ function MemberComponent() {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<MemberProfile | null>(null);
   const [lineProfile, setLineProfile] = useState<{ userId: string; displayName: string; pictureUrl?: string } | null>(null);
+  // LINE 登入失敗時顯示的錯誤（不再 fallback 成共用的測試帳號）
+  const [authError, setAuthError] = useState('');
 
   const [realName, setRealName] = useState('');
   const [regNickname, setRegNickname] = useState('');
@@ -158,56 +177,53 @@ function MemberComponent() {
 
   useEffect(() => {
     const initLiff = async () => {
-      let realProfile: { userId: string; displayName: string; pictureUrl?: string } | null = null;
-
       try {
         const liffId = import.meta.env.VITE_LIFF_ID;
+        if (!liffId) {
+          throw new Error('VITE_LIFF_ID 沒有設定');
+        }
 
-        if (liffId) {
-          await liff.init({ liffId });
+        await liff.init({ liffId });
 
-          if (!liff.isLoggedIn()) {
-            // 不是每次開這個網址都一定會自動帶著 LINE 登入狀態（例如直接貼網址
-            // 在瀏覽器打開、或不是從官方帳號選單點進來），這時候要主動導去 LINE
-            // 登入頁，確認是「這支手機、這個 LINE 帳號」真正是誰，而不是隨便
-            // 都當同一個訪客處理。登入完成後 LINE 會把使用者導回這一頁，
-            // 屆時 isLoggedIn() 才會是 true，所以這裡先中斷，不往下跑。
-            liff.login({ redirectUri: window.location.href });
-            return;
-          }
+        if (!liff.isLoggedIn()) {
+          // 不是每次開這個網址都一定會自動帶著 LINE 登入狀態（例如直接貼網址
+          // 在瀏覽器打開、或不是從官方帳號選單點進來），這時候要主動導去 LINE
+          // 登入頁，確認是「這支手機、這個 LINE 帳號」真正是誰，而不是隨便
+          // 都當同一個訪客處理。登入完成後 LINE 會把使用者導回這一頁，
+          // 屆時 isLoggedIn() 才會是 true，所以這裡先中斷，不往下跑（也不關掉 loading）。
+          liff.login({ redirectUri: window.location.href });
+          return;
+        }
 
-          const userProfile = await liff.getProfile();
-          realProfile = {
-            userId: userProfile.userId,
-            displayName: userProfile.displayName,
-            pictureUrl: userProfile.pictureUrl,
-          };
+        const userProfile = await liff.getProfile();
+        const activeProfile = {
+          userId: userProfile.userId,
+          displayName: userProfile.displayName,
+          pictureUrl: userProfile.pictureUrl,
+        };
+        setLineProfile(activeProfile);
+        // 開卡表單的「暱稱」欄位預設帶入 LINE 名稱，客人可以直接改成自己想顯示的名字
+        setRegNickname(activeProfile.displayName);
+
+        const idToken = getIdToken();
+        if (!idToken) return; // token 過期，正在重新登入
+
+        // 伺服器先驗證 ID token，再用驗證出來的 LINE userId 查這位客人自己的那一筆，
+        // 拿別人的 userId 也查不到別人的資料（詳見 supabase/sql/020_member_line_token_auth.sql）。
+        const { data, error } = await supabase.rpc('member_get_card', { p_id_token: idToken });
+
+        if (error) {
+          console.error('member_get_card failed:', error);
+          setAuthError(error.message);
+        } else if (data && data.length > 0) {
+          setProfile(data[0]);
+          loadBookings();
         }
       } catch (err) {
-        console.warn('LIFF Init (Local Test Fallback):', err);
-      }
-
-      // 拿到真實 LINE 使用者就一定用他的身份查詢；只有完全拿不到 LIFF 資訊
-      // （例如電腦本地預覽）才 fallback 成測試帳號，避免新客人被誤判成 dev_test_user_001。
-      const activeProfile = realProfile || {
-        userId: 'dev_test_user_001',
-        displayName: '體驗貴賓 (電腦預覽)',
-      };
-      setLineProfile(activeProfile);
-      // 開卡表單的「暱稱」欄位預設帶入 LINE 名稱，客人可以直接改成自己想顯示的名字
-      setRegNickname(activeProfile.displayName);
-
-      // 用安全函式查詢，伺服器端只會回傳這個 line_user_id 對應的單一筆資料，
-      // 不會有機會撈到別人的會員資料（詳見 supabase/sql/001_lockdown_members_rls.sql）。
-      const { data, error } = await supabase.rpc('get_member_by_line_id', {
-        p_line_user_id: activeProfile.userId,
-      });
-
-      if (error) {
-        console.error('get_member_by_line_id failed:', error);
-      } else if (data && data.length > 0) {
-        setProfile(data[0]);
-        loadBookings(activeProfile.userId);
+        // 以前這裡會 fallback 成共用的 dev_test_user_001，LIFF 一失敗所有客人就會共用同一張卡。
+        // 現在一律停在錯誤畫面，請客人從 LINE 重新開啟。
+        console.error('LIFF init failed:', err);
+        setAuthError(err instanceof Error ? err.message : String(err));
       }
 
       setLoading(false);
@@ -216,8 +232,10 @@ function MemberComponent() {
     initLiff();
   }, []);
 
-  const loadBookings = async (lineUserId: string) => {
-    const { data, error } = await supabase.rpc('get_my_bookings', { p_line_user_id: lineUserId });
+  const loadBookings = async () => {
+    const idToken = getIdToken();
+    if (!idToken) return;
+    const { data, error } = await supabase.rpc('member_get_bookings', { p_id_token: idToken });
     if (error) {
       console.error('get_my_bookings failed:', error);
     } else {
@@ -255,8 +273,10 @@ function MemberComponent() {
       // 不再相信前端直接對 members 表 insert 傳來的內容。
       // 力道偏好、加強/避開部位、香氣偏好、互動風格這些體驗偏好，
       // 客人開卡當下不用填，只能由店員之後在 /admin 後台幫忙補上。
-      const { data, error } = await supabase.rpc('register_member', {
-        p_line_user_id: lineProfile.userId,
+      const idToken = getIdToken();
+      if (!idToken) return;
+      const { data, error } = await supabase.rpc('member_register', {
+        p_id_token: idToken,
         p_display_name: regNickname,
         p_real_name: realName,
         p_phone: phone,
@@ -293,9 +313,10 @@ function MemberComponent() {
     try {
       // 安全函式在伺服器端強制檢查 id + line_user_id 都要對得上，而且還沒改過，
       // 就算有人繞過前端 UI 直接呼叫，也改不了別人的資料、也改不了第二次。
-      const { data, error } = await supabase.rpc('update_member_nickname', {
-        p_id: profile.id,
-        p_line_user_id: profile.line_user_id,
+      const idToken = getIdToken();
+      if (!idToken) return;
+      const { data, error } = await supabase.rpc('member_update_nickname', {
+        p_id_token: idToken,
         p_new_name: trimmed,
       });
 
@@ -330,8 +351,10 @@ function MemberComponent() {
     try {
       // 人員用固定代號送出（名字以後改了也對得上），名字另外附上給後台 / 通知顯示
       const therapist = activeTherapists.find((t) => t.id === bookingForm.therapist);
-      const { data, error } = await supabase.rpc('submit_booking_request', {
-        p_line_user_id: profile.line_user_id,
+      const idToken = getIdToken();
+      if (!idToken) return;
+      const { data, error } = await supabase.rpc('member_submit_booking', {
+        p_id_token: idToken,
         p_preferred_date: bookingForm.date,
         p_preferred_time: bookingForm.time,
         p_service_item: bookingForm.service,
@@ -361,9 +384,18 @@ function MemberComponent() {
     if (!profile) return;
     if (!window.confirm('確定要取消這筆預約請求嗎？')) return;
 
-    const { data, error } = await supabase.rpc('cancel_my_booking', {
+    let idToken: string | null;
+    try {
+      idToken = getIdToken();
+    } catch (err: any) {
+      alert('取消失敗：' + (err.message || '請重新開啟頁面'));
+      return;
+    }
+    if (!idToken) return;
+
+    const { data, error } = await supabase.rpc('member_cancel_booking', {
+      p_id_token: idToken,
       p_id: id,
-      p_line_user_id: profile.line_user_id,
     });
 
     if (error) {
@@ -379,6 +411,26 @@ function MemberComponent() {
       <div className="min-h-screen bg-[#0b1523] flex flex-col items-center justify-center text-[#d4af37]">
         <div className="w-10 h-10 border-2 border-[#d4af37] border-t-transparent rounded-full animate-spin mb-4"></div>
         <p className="tracking-widest text-sm text-neutral-400">正在連接 Lounge VIP 系統...</p>
+      </div>
+    );
+  }
+
+  if (authError) {
+    return (
+      <div className="min-h-screen bg-[#0b1523] flex flex-col items-center justify-center text-center px-6 text-neutral-300">
+        <p className="text-[#d4af37] tracking-widest text-sm mb-3">無法透過 LINE 登入</p>
+        <p className="text-sm text-neutral-400 mb-6 leading-relaxed">
+          請從 LINE 官方帳號的選單重新開啟會員頁。
+          <br />
+          如果一直出現這個畫面，請聯絡店家。
+        </p>
+        <button
+          onClick={() => window.location.reload()}
+          className="px-5 py-2 rounded-lg border border-[#d4af37]/60 text-[#d4af37] text-sm hover:bg-[#d4af37]/10"
+        >
+          重新整理
+        </button>
+        <p className="mt-6 text-[11px] text-neutral-600 break-all">{authError}</p>
       </div>
     );
   }
