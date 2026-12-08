@@ -445,7 +445,7 @@ function MemberComponent() {
             <div className="text-center mb-2">
               <Sparkles className="w-8 h-8 text-[#d4af37] mx-auto mb-2" />
               <h2 className="text-base font-semibold text-neutral-100">開通專屬 VIP 黑卡</h2>
-              <p className="text-xs text-neutral-400 mt-1">完善資料即可享有尊榮預約與專屬貴賓禮遇</p>
+              <p className="text-xs text-neutral-400 mt-1">完善資料即可享有專屬貴賓禮遇</p>
             </div>
 
             <div>
