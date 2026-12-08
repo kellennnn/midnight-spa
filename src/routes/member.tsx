@@ -15,7 +15,7 @@ import {
   type ShiftRow,
 } from '@/lib/schedule';
 import { useTherapists } from '@/lib/therapists';
-import { Sparkles, Crown, Phone, Calendar, User, CheckCircle2, Pencil, CalendarPlus, X, Clock3 } from 'lucide-react';
+import { Sparkles, Crown, Phone, Calendar, User, Pencil, CalendarPlus, X, Clock3 } from 'lucide-react';
 
 export const Route = createFileRoute('/member')({
   component: MemberComponent,
@@ -644,11 +644,6 @@ function MemberComponent() {
                 </div>
               </div>
             )}
-
-            <div className="flex items-center justify-center gap-1.5 text-xs text-neutral-500 pt-2">
-              <CheckCircle2 size={13} className="text-[#d4af37]" />
-              <span>來店出示 QR Code 即可享有專屬尊榮禮遇</span>
-            </div>
           </div>
         ) : (
           <div className="space-y-4">
